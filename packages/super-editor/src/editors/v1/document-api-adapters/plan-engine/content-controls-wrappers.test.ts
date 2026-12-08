@@ -1119,6 +1119,77 @@ describe('buildContentControlInfoFromAttrs completeness', () => {
   });
 });
 
+// Per ECMA-376, sdtLocked only protects the wrapper from deletion; choosing a
+// different item changes the control's content, so it is allowed under
+// sdtLocked and blocked only when the content itself is locked.
+describe('choiceList.setSelected lock modes', () => {
+  const dropdownAttrs = (lockMode: string) => ({
+    lockMode,
+    controlType: 'dropDownList',
+    type: 'dropDownList',
+    sdtPr: {
+      name: 'w:sdtPr',
+      elements: [
+        {
+          name: 'w:dropDownList',
+          type: 'element',
+          elements: [
+            { name: 'w:listItem', type: 'element', attributes: { 'w:displayText': 'Yes', 'w:value': 'Yes' } },
+            { name: 'w:listItem', type: 'element', attributes: { 'w:displayText': 'No', 'w:value': 'No' } },
+          ],
+        },
+      ],
+    },
+  });
+
+  it('selects an item on an sdtLocked inline dropdown by replacing only the inner range', () => {
+    const editor = makeInlineSdtEditor(dropdownAttrs('sdtLocked'));
+    const adapter = createContentControlsAdapter(editor);
+
+    let sdtPos = -1;
+    let sdtNodeSize = -1;
+    (editor.state.doc as any).descendants((node: any, pos: number) => {
+      if (node.type.name === 'structuredContent') {
+        sdtPos = pos;
+        sdtNodeSize = node.nodeSize;
+        return false;
+      }
+      return true;
+    });
+
+    const result = adapter.choiceList.setSelected({ target: INLINE_SDT_TARGET, value: 'No' }, { changeMode: 'direct' });
+
+    expect(result.success).toBe(true);
+    const replaceWith = (editor.state.tr as any).replaceWith as ReturnType<typeof vi.fn>;
+    expect(replaceWith).toHaveBeenCalledTimes(1);
+    const [from, to, textNode] = replaceWith.mock.calls[0];
+    // A full-wrapper replace (sdtPos .. sdtPos + nodeSize) would be filtered by
+    // the structured-content lock plugin as wrapper damage.
+    expect(from).toBe(sdtPos + 1);
+    expect(to).toBe(sdtPos + sdtNodeSize - 1);
+    expect(textNode.text).toBe('No');
+    expect(editor.commands!.updateStructuredContentById).not.toHaveBeenCalled();
+  });
+
+  it('selects an item on an sdtLocked block dropdown', () => {
+    const editor = makeSdtEditor(dropdownAttrs('sdtLocked'), [createParagraphNode('Yes')]);
+    const adapter = createContentControlsAdapter(editor);
+
+    const result = adapter.choiceList.setSelected({ target: SDT_TARGET, value: 'No' }, { changeMode: 'direct' });
+
+    expect(result.success).toBe(true);
+  });
+
+  it.each(['contentLocked', 'sdtContentLocked'])('rejects selection when the content is %s', (lockMode) => {
+    const editor = makeInlineSdtEditor(dropdownAttrs(lockMode));
+    const adapter = createContentControlsAdapter(editor);
+
+    expect(() =>
+      adapter.choiceList.setSelected({ target: INLINE_SDT_TARGET, value: 'No' }, { changeMode: 'direct' }),
+    ).toThrow(/prevents choiceList\.setSelected/);
+  });
+});
+
 describe('choiceList.setSelected visual text sync (inline scope)', () => {
   it('updates visible content text to the selected item displayText', () => {
     const editor = makeInlineSdtEditor({
@@ -1146,9 +1217,9 @@ describe('choiceList.setSelected visual text sync (inline scope)', () => {
     );
     expect(result.success).toBe(true);
 
-    const updateCmd = editor.commands!.updateStructuredContentById as ReturnType<typeof vi.fn>;
-    const textCall = updateCmd.mock.calls.find((call) => call[1]?.text === 'Acme Corp');
-    expect(textCall).toBeDefined();
+    const replaceWith = (editor.state.tr as any).replaceWith as ReturnType<typeof vi.fn>;
+    expect(replaceWith).toHaveBeenCalledTimes(1);
+    expect(replaceWith.mock.calls[0][2].text).toBe('Acme Corp');
   });
 
   it('falls back to the selected value when no matching item is found', () => {
@@ -1176,9 +1247,40 @@ describe('choiceList.setSelected visual text sync (inline scope)', () => {
     );
     expect(result.success).toBe(true);
 
-    const updateCmd = editor.commands!.updateStructuredContentById as ReturnType<typeof vi.fn>;
-    const textCall = updateCmd.mock.calls.find((call) => call[1]?.text === 'unknown');
-    expect(textCall).toBeDefined();
+    const replaceWith = (editor.state.tr as any).replaceWith as ReturnType<typeof vi.fn>;
+    expect(replaceWith.mock.calls[0][2].text).toBe('unknown');
+  });
+
+  it('keeps the formatting marks of the existing text', () => {
+    const boldMark = { type: { name: 'bold' }, attrs: {} };
+    const styledText = createNode('text', [], { text: 'Acme Corp' }) as any;
+    styledText.marks = [boldMark];
+    const editor = makeInlineSdtEditor(
+      {
+        controlType: 'dropDownList',
+        type: 'dropDownList',
+        sdtPr: {
+          name: 'w:sdtPr',
+          elements: [
+            {
+              name: 'w:dropDownList',
+              type: 'element',
+              elements: [
+                { name: 'w:listItem', type: 'element', attributes: { 'w:displayText': 'Globex', 'w:value': 'globex' } },
+              ],
+            },
+          ],
+        },
+      },
+      [styledText],
+    );
+    const textFactory = vi.fn((text: string) => createNode('text', [], { text }));
+    (editor as any).schema.text = textFactory;
+    const adapter = createContentControlsAdapter(editor);
+
+    adapter.choiceList.setSelected({ target: INLINE_SDT_TARGET, value: 'globex' }, { changeMode: 'direct' });
+
+    expect(textFactory).toHaveBeenCalledWith('Globex', [boldMark]);
   });
 });
 
