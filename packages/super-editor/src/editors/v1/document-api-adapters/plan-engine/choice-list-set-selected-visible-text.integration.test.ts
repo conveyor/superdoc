@@ -48,3 +48,41 @@ describe('choiceList.setSelected updates the visible text (block scope)', () => 
     expect(dropdownAfter?.text).not.toContain(PLACEHOLDER);
   });
 });
+
+/**
+ * An inline dropdown sits inside a paragraph.
+ * With `w:lock="sdtLocked"` the control can't be deleted but its
+ * content can change, so picking an option must update the visible text.
+ */
+describe('choiceList.setSelected updates the visible text (inline scope, sdtLocked)', () => {
+  it('replaces the placeholder text with the selected option display text', async () => {
+    const docData = await loadTestDataForEditorTests('inline_dropdown_sdtlocked_control.docx');
+    const { editor } = initTestEditor({
+      content: docData.docx,
+      media: docData.media,
+      mediaFiles: docData.mediaFiles,
+      fonts: docData.fonts,
+      isHeadless: true,
+      user: { name: 'Test', email: 'test@example.com' },
+    });
+
+    const before = await Promise.resolve(editor.doc.contentControls.list());
+    const dropdownBefore = before.items.find((item) => item.controlType === 'dropDownList');
+    expect(dropdownBefore?.text).toContain(PLACEHOLDER);
+
+    const result = await Promise.resolve(
+      editor.doc.contentControls.choiceList.setSelected(
+        { target: dropdownBefore!.target, value: SELECTED },
+        { changeMode: 'direct' },
+      ),
+    );
+    expect(result.success).toBe(true);
+
+    const after = await Promise.resolve(editor.doc.contentControls.list());
+    const dropdownAfter = after.items.find((item) => item.controlType === 'dropDownList');
+    expect(dropdownAfter?.text).toBe(SELECTED);
+
+    // The surrounding paragraph text is untouched.
+    expect(editor.state.doc.textContent).toBe(`Sample question: ${SELECTED}`);
+  });
+});
