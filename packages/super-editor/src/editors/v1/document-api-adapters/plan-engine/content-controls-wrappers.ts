@@ -12,7 +12,7 @@
  * helpers/content-controls/*.ts per the DRY architecture plan.
  */
 
-import { Fragment, type Node as ProseMirrorNode, type Schema } from 'prosemirror-model';
+import { Fragment, type Mark as ProseMirrorMark, type Node as ProseMirrorNode, type Schema } from 'prosemirror-model';
 import { TextSelection } from 'prosemirror-state';
 import type { Editor } from '../../core/Editor.js';
 import type { ProseMirrorJSON } from '../../core/types/EditorTypes.js';
@@ -1584,7 +1584,10 @@ function choiceListSetSelectedWrapper(
 ): ContentControlMutationResult {
   const sdt = resolveSdtByTargetCached(editor, input.target);
   assertControlType(sdt, ['comboBox', 'dropDownList'], 'choiceList.setSelected');
-  assertNotSdtLocked(sdt, 'choiceList.setSelected');
+  // Picking an item only changes the text shown inside the dropdown; the
+  // dropdown itself stays put. So only a lock on that text should block it:
+  //   - contentLocked / sdtContentLocked: the text can't change → block.
+  assertNotContentLocked(sdt, 'choiceList.setSelected');
   const target = buildTarget(sdt);
   const ct = resolveControlType(sdt.node.attrs as Record<string, unknown>) as 'comboBox' | 'dropDownList';
   const currentSdtPr = sdt.node.attrs.sdtPr as SdtPrElement | undefined;
@@ -1603,13 +1606,33 @@ function choiceListSetSelectedWrapper(
 
     // Keep the SDT body text in sync so the selected option is visible in-editor and after export.
     if (sdt.kind === 'inline') {
-      const updateCmd = editor.commands?.updateStructuredContentById;
-      if (typeof updateCmd === 'function') {
-        const visualUpdated = Boolean(
-          updateCmd(input.target.nodeId, { text: selectedDisplayText, keepTextNodeStyles: true }),
-        );
-        return visualUpdated || selectedUpdated;
+      // Replace only the inner content range (pos+1 .. pos+nodeSize-1), never the
+      // whole wrapper. A full-wrapper replace (what updateStructuredContentById
+      // does) is read by the structured-content lock plugin as wrapper damage
+      // and silently filtered on sdtLocked controls.
+      const resolved = resolveSdtByTargetCached(editor, input.target);
+      const innerFrom = resolved.pos + 1;
+      const innerTo = resolved.pos + resolved.node.nodeSize - 1;
+
+      // Keep the first text node's marks so the selected item keeps the control's existing
+      // formatting (bold, color, …).
+      let existingMarks: readonly ProseMirrorMark[] = [];
+      resolved.node.descendants((child) => {
+        if (child.isText) {
+          existingMarks = child.marks;
+          return false;
+        }
+        return true;
+      });
+
+      const { tr } = editor.state;
+      if (selectedDisplayText.length > 0) {
+        tr.replaceWith(innerFrom, innerTo, editor.schema.text(selectedDisplayText, existingMarks));
+      } else {
+        tr.delete(innerFrom, innerTo);
       }
+      dispatchTransaction(editor, tr);
+      return true;
     } else if (sdt.kind === 'block') {
       // Block-scope dropdowns can't reuse the inline branch above: it feeds
       // updateStructuredContentById a bare text node, which a block SDT's schema
